@@ -1,0 +1,836 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Spider-Man: Ultimate Rooftop Rush</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+    body {
+      background: #03050a;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: center;
+      min-height: 100vh;
+      font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+      overflow: hidden;
+      color: #f8fafc;
+    }
+    #suit-bar {
+      display: flex;
+      gap: 10px;
+      margin-bottom: 10px;
+      z-index: 10;
+    }
+    .suit-btn {
+      background: #0f172a;
+      color: #cbd5e1;
+      border: 2px solid #334155;
+      padding: 6px 14px;
+      border-radius: 20px;
+      font-weight: bold;
+      font-size: 13px;
+      cursor: pointer;
+      transition: all 0.2s;
+    }
+    .suit-btn:hover { transform: translateY(-2px); }
+    .suit-btn.active {
+      border-color: #38bdf8;
+      color: #fff;
+      box-shadow: 0 0 12px rgba(56, 189, 248, 0.6);
+    }
+    #game-wrap {
+      position: relative;
+      border: 3px solid #ef4444;
+      border-radius: 14px;
+      box-shadow: 0 0 40px rgba(239, 68, 68, 0.35), 0 0 80px rgba(37, 99, 235, 0.25);
+      overflow: hidden;
+    }
+    canvas {
+      display: block;
+      background: #070b14;
+      max-width: 98vw;
+      max-height: 82vh;
+    }
+  </style>
+</head>
+<body>
+  <div id="suit-bar">
+    <button class="suit-btn active" onclick="setSuit(0)">[1] Classic</button>
+    <button class="suit-btn" onclick="setSuit(1)">[2] Symbiote</button>
+    <button class="suit-btn" onclick="setSuit(2)">[3] Miles Morales</button>
+    <button class="suit-btn" onclick="setSuit(3)">[4] Iron Spider</button>
+  </div>
+
+  <div id="game-wrap">
+    <canvas id="gameCanvas" width="960" height="540"></canvas>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("gameCanvas");
+    const ctx = canvas.getContext("2d");
+
+    const WIDTH = 960;
+    const HEIGHT = 540;
+    const GROUND_Y = 425;
+
+    // 4 Playable Spider-Man Suits
+    const SUITS = [
+      { name: "CLASSIC", primary: "#ef4444", secondary: "#2563eb", eye: "#ffffff", web: "#f8fafc", glow: "#38bdf8" },
+      { name: "SYMBIOTE", primary: "#18181b", secondary: "#09090b", eye: "#ffffff", web: "#a1a1aa", glow: "#a855f7" },
+      { name: "MILES", primary: "#111827", secondary: "#dc2626", eye: "#ffffff", web: "#f87171", glow: "#ef4444" },
+      { name: "IRON SPIDER", primary: "#b91c1c", secondary: "#eab308", eye: "#38bdf8", web: "#fde047", glow: "#f59e0b" }
+    ];
+    let currentSuit = 0;
+
+    function setSuit(idx) {
+      currentSuit = idx;
+      document.querySelectorAll(".suit-btn").forEach((b, i) => {
+        b.classList.toggle("active", i === idx);
+      });
+    }
+
+    // Synthesized Web-Audio Sound Effects (Zero external files needed)
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    function playSound(type) {
+      if (audioCtx.state === "suspended") audioCtx.resume();
+      const osc = audioCtx.createOscillator();
+      const gain = audioCtx.createGain();
+      osc.connect(gain);
+      gain.connect(audioCtx.destination);
+      const now = audioCtx.currentTime;
+
+      if (type === "web") {
+        osc.type = "sawtooth";
+        osc.frequency.setValueAtTime(650, now);
+        osc.frequency.exponentialRampToValueAtTime(140, now + 0.14);
+        gain.gain.setValueAtTime(0.12, now);
+        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.14);
+        osc.start(now);
+        osc.stop(now + 0.14);
+      } else if (type === "zip") {
+        osc.type = "triangle";
+        osc.frequency.setValueAtTime(220, now);
+        osc.frequency.exponentialRampToValueAtTime(880, now + 0.18);
+        gain.gain.setValueAtTime(0.18, now);
+        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.18);
+        osc.start(now);
+        osc.stop(now + 0.18);
+      } else if (type === "token") {
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(587.33, now);
+        osc.frequency.setValueAtTime(880, now + 0.07);
+        gain.gain.setValueAtTime(0.14, now);
+        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.22);
+        osc.start(now);
+        osc.stop(now + 0.22);
+      } else if (type === "boom") {
+        osc.type = "square";
+        osc.frequency.setValueAtTime(120, now);
+        osc.frequency.exponentialRampToValueAtTime(30, now + 0.35);
+        gain.gain.setValueAtTime(0.22, now);
+        gain.gain.exponentialRampToValueAtTime(0.01, now + 0.35);
+        osc.start(now);
+        osc.stop(now + 0.35);
+      }
+    }
+
+    let highScore = localStorage.getItem("spideyUltimateBest") || 0;
+    let keys = {};
+    let touchStartY = 0;
+
+    function createGame() {
+      return {
+        player: { x: 165, y: GROUND_Y - 62, w: 38, h: 62 },
+        vy: 0,
+        vx: 0,
+        onGround: true,
+        swinging: false,
+        zipping: 0,
+        zipCooldown: 0,
+        anchor: { x: 430, y: 60 },
+        ropeLength: 0,
+        angle: 0,
+        angularSpeed: 0,
+        obstacles: [],
+        bombs: [],
+        spiders: [],
+        particles: [],
+        trail: [],
+        stars: Array.from({ length: 55 }, () => ({
+          x: Math.random() * WIDTH,
+          y: Math.random() * 270,
+          r: Math.random() * 1.8 + 0.4
+        })),
+        obstacleTimer: 0.9,
+        bombTimer: 2.8,
+        spiderTimer: 1.0,
+        score: 0,
+        combo: 1,
+        comboTimer: 0,
+        distance: 0,
+        shake: 0,
+        dangerClose: false,
+        over: false
+      };
+    }
+
+    let game = createGame();
+
+    function startSwing() {
+      if (game.over) {
+        game = createGame();
+        return;
+      }
+      if (!game.swinging && game.zipping <= 0) {
+        const cx = game.player.x + game.player.w / 2;
+        const cy = game.player.y + game.player.h / 2;
+        game.anchor = { x: Math.min(WIDTH - 70, cx + 265), y: 55 };
+        const dx = cx - game.anchor.x;
+        const dy = cy - game.anchor.y;
+        game.ropeLength = Math.max(110, Math.hypot(dx, dy));
+        game.angle = Math.atan2(dx, dy);
+        game.angularSpeed = -0.48;
+        game.swinging = true;
+        playSound("web");
+        spawnParticles(cx, cy, SUITS[currentSuit].web, 10);
+      }
+    }
+
+    function releaseSwing() {
+      if (game.swinging) {
+        const len = game.ropeLength;
+        const ang = game.angle;
+        game.vx = Math.max(-220, Math.min(460, game.angularSpeed * len * Math.cos(ang) + 280));
+        game.vy = -game.angularSpeed * len * Math.sin(ang) - 115;
+        game.swinging = false;
+      }
+    }
+
+    function triggerWebZip() {
+      if (game.over || game.zipCooldown > 0) return;
+      game.swinging = false;
+      game.zipping = 0.22;
+      game.zipCooldown = 1.6;
+      game.vy = -40;
+      game.vx = 480;
+      playSound("zip");
+      spawnParticles(game.player.x, game.player.y + 30, SUITS[currentSuit].glow, 18);
+    }
+
+    function spawnParticles(x, y, color, count) {
+      for (let i = 0; i < count; i++) {
+        game.particles.push({
+          x,
+          y,
+          vx: (Math.random() - 0.5) * 300,
+          vy: (Math.random() - 0.5) * 300,
+          life: 0.35 + Math.random() * 0.3,
+          maxLife: 0.65,
+          color,
+          size: Math.random() * 4.5 + 2
+        });
+      }
+    }
+
+    // Keyboard Controls
+    window.addEventListener("keydown", (e) => {
+      if (["Space", "ArrowUp", "ArrowDown"].includes(e.code)) e.preventDefault();
+      keys[e.code] = true;
+      if (e.code === "Digit1") setSuit(0);
+      if (e.code === "Digit2") setSuit(1);
+      if (e.code === "Digit3") setSuit(2);
+      if (e.code === "Digit4") setSuit(3);
+      if (e.code === "Space" || e.code === "ArrowUp") startSwing();
+      if (e.code === "ShiftLeft" || e.code === "ShiftRight" || e.code === "KeyE") triggerWebZip();
+      if (e.code === "ArrowDown" && game.swinging) game.vy += 90;
+    });
+
+    window.addEventListener("keyup", (e) => {
+      keys[e.code] = false;
+      if (e.code === "Space" || e.code === "ArrowUp") releaseSwing();
+    });
+
+    // Mouse / Touch Controls
+    canvas.addEventListener("contextmenu", (e) => { e.preventDefault(); triggerWebZip(); });
+    canvas.addEventListener("mousedown", (e) => {
+      if (e.button === 2) return;
+      keys["Pointer"] = true;
+      startSwing();
+    });
+    window.addEventListener("mouseup", () => { keys["Pointer"] = false; releaseSwing(); });
+    canvas.addEventListener("touchstart", (e) => {
+      e.preventDefault();
+      touchStartY = e.touches[0].clientY;
+      keys["Pointer"] = true;
+      startSwing();
+    }, { passive: false });
+    canvas.addEventListener("touchmove", (e) => {
+      if (e.touches[0].clientY - touchStartY > 40) keys["DiveTouch"] = true;
+    });
+    window.addEventListener("touchend", () => {
+      keys["Pointer"] = false;
+      keys["DiveTouch"] = false;
+      releaseSwing();
+    });
+
+    function rectIntersect(r1, r2) {
+      return !(
+        r2.x > r1.x + r1.w ||
+        r2.x + r2.w < r1.x ||
+        r2.y > r1.y + r1.h ||
+        r2.y + r2.h < r1.y
+      );
+    }
+
+    let lastTime = performance.now();
+
+    function update(dt) {
+      if (game.shake > 0) game.shake = Math.max(0, game.shake - dt * 40);
+      if (game.zipCooldown > 0) game.zipCooldown = Math.max(0, game.zipCooldown - dt);
+      if (game.zipping > 0) game.zipping = Math.max(0, game.zipping - dt);
+
+      for (let i = game.particles.length - 1; i >= 0; i--) {
+        const pt = game.particles[i];
+        pt.x += pt.vx * dt;
+        pt.y += pt.vy * dt;
+        pt.life -= dt;
+        if (pt.life <= 0) game.particles.splice(i, 1);
+      }
+
+      if (game.over) return;
+
+      const baseSpeed = Math.min(560, 320 + game.score * 0.13);
+      const speed = game.zipping > 0 ? baseSpeed * 1.75 : baseSpeed;
+      game.distance += speed * dt;
+      game.score += (speed * dt) / 17;
+
+      if (game.comboTimer > 0) {
+        game.comboTimer -= dt;
+        if (game.comboTimer <= 0) game.combo = 1;
+      }
+
+      const p = game.player;
+      const holdingSwing = keys["Space"] || keys["ArrowUp"] || keys["Pointer"];
+      const diving = keys["ArrowDown"] || keys["DiveTouch"];
+
+      // Motion Trail
+      game.trail.push({ x: p.x + p.w / 2, y: p.y + p.h / 2, alpha: 0.65 });
+      if (game.trail.length > 14) game.trail.shift();
+      game.trail.forEach(t => t.alpha *= 0.88);
+
+      if (game.zipping > 0) {
+        p.x = Math.min(WIDTH - 180, p.x + game.vx * dt);
+      } else if (game.swinging && holdingSwing) {
+        const len = game.ropeLength;
+        game.angularSpeed += -(1600 / len) * Math.sin(game.angle) * dt;
+        game.angle += game.angularSpeed * dt;
+        p.x = game.anchor.x + len * Math.sin(game.angle) - p.w / 2;
+        p.y = game.anchor.y + len * Math.cos(game.angle) - p.h / 2;
+
+        if (p.y + p.h >= GROUND_Y) {
+          p.y = GROUND_Y - p.h;
+          game.swinging = false;
+          game.onGround = true;
+        }
+      } else {
+        if (!game.onGround) {
+          const gravity = diving ? 2200 : 1300;
+          game.vy += gravity * dt;
+          p.x += game.vx * dt;
+          p.y += game.vy * dt;
+          game.vx *= 0.982;
+        }
+        if (p.y + p.h >= GROUND_Y) {
+          p.y = GROUND_Y - p.h;
+          game.vy = 0;
+          game.onGround = true;
+        } else {
+          game.onGround = false;
+        }
+      }
+
+      p.x = Math.max(60, Math.min(WIDTH - 50 - p.w, p.x));
+
+      // Spawn Rooftop Vents & Water Towers
+      game.obstacleTimer -= dt;
+      if (game.obstacleTimer <= 0) {
+        const heights = [48, 60, 74];
+        const h = heights[Math.floor(Math.random() * heights.length)];
+        game.obstacles.push({ x: WIDTH + 30, y: GROUND_Y - h, w: 54, h, isTower: h === 74 });
+        game.obstacleTimer = 0.9 + Math.random() * 0.55;
+      }
+
+      // Spawn Green Goblin Pumpkin Bombs
+      game.bombTimer -= dt;
+      if (game.bombTimer <= 0) {
+        const by = 140 + Math.random() * 160;
+        game.bombs.push({ x: WIDTH + 30, y: by, r: 15, phase: 0 });
+        game.bombTimer = Math.max(1.4, 2.8 - game.score * 0.0005);
+      }
+
+      // Spawn Spider Tokens
+      game.spiderTimer -= dt;
+      if (game.spiderTimer <= 0) {
+        const ys = [200, 255, 310];
+        const y = ys[Math.floor(Math.random() * ys.length)];
+        game.spiders.push({ x: WIDTH + 25, y, w: 28, h: 28, bob: Math.random() * Math.PI * 2 });
+        game.spiderTimer = 0.9 + Math.random() * 0.45;
+      }
+
+      game.obstacles.forEach(o => o.x -= speed * dt);
+      game.bombs.forEach(b => {
+        b.x -= (speed * 1.18) * dt;
+        b.phase += dt * 10;
+        b.y += Math.sin(b.phase * 0.5) * 45 * dt;
+      });
+      game.spiders.forEach(s => {
+        s.x -= speed * dt;
+        s.bob += dt * 6;
+      });
+
+      game.obstacles = game.obstacles.filter(o => o.x + o.w > 0);
+      game.bombs = game.bombs.filter(b => b.x + b.r > 0);
+      game.spiders = game.spiders.filter(s => s.x + s.w > 0);
+
+      // Spider-Sense Danger Check
+      game.dangerClose = false;
+      const senseZone = { x: p.x - 40, y: p.y - 40, w: p.w + 170, h: p.h + 80 };
+      for (const obs of game.obstacles) {
+        if (rectIntersect(senseZone, obs)) game.dangerClose = true;
+      }
+      for (const b of game.bombs) {
+        if (rectIntersect(senseZone, { x: b.x - b.r, y: b.y - b.r, w: b.r * 2, h: b.r * 2 })) {
+          game.dangerClose = true;
+        }
+      }
+
+      // Collisions (Web-Zip smashes through obstacles!)
+      const hitBox = { x: p.x + 6, y: p.y + 5, w: p.w - 12, h: p.h - 10 };
+
+      for (let i = game.obstacles.length - 1; i >= 0; i--) {
+        const obs = game.obstacles[i];
+        if (rectIntersect(hitBox, obs)) {
+          if (game.zipping > 0) {
+            game.obstacles.splice(i, 1);
+            game.score += 75;
+            game.shake = 10;
+            playSound("boom");
+            spawnParticles(obs.x + 25, obs.y + 25, "#38bdf8", 22);
+          } else {
+            triggerGameOver();
+          }
+        }
+      }
+
+      for (let i = game.bombs.length - 1; i >= 0; i--) {
+        const b = game.bombs[i];
+        const bBox = { x: b.x - b.r + 3, y: b.y - b.r + 3, w: b.r * 2 - 6, h: b.r * 2 - 6 };
+        if (rectIntersect(hitBox, bBox)) {
+          if (game.zipping > 0) {
+            game.bombs.splice(i, 1);
+            game.score += 100;
+            playSound("boom");
+            spawnParticles(b.x, b.y, "#22c55e", 24);
+          } else {
+            triggerGameOver();
+          }
+        }
+      }
+
+      for (let i = game.spiders.length - 1; i >= 0; i--) {
+        const s = game.spiders[i];
+        if (rectIntersect(hitBox, s)) {
+          game.spiders.splice(i, 1);
+          game.score += 50 * game.combo;
+          game.combo = Math.min(10, game.combo + 1);
+          game.comboTimer = 3.2;
+          playSound("token");
+          spawnParticles(s.x + 14, s.y + 14, "#fbbf24", 18);
+        }
+      }
+    }
+
+    function triggerGameOver() {
+      game.over = true;
+      game.shake = 22;
+      playSound("boom");
+      spawnParticles(game.player.x + 19, game.player.y + 31, "#ef4444", 35);
+      if (Math.floor(game.score) > highScore) {
+        highScore = Math.floor(game.score);
+        localStorage.setItem("spideyUltimateBest", highScore);
+      }
+    }
+
+    function draw() {
+      const suit = SUITS[currentSuit];
+      ctx.save();
+      if (game.shake > 0) {
+        ctx.translate((Math.random() - 0.5) * game.shake, (Math.random() - 0.5) * game.shake);
+      }
+
+      // NYC Midnight Sky
+      const skyGrad = ctx.createLinearGradient(0, 0, 0, GROUND_Y);
+      skyGrad.addColorStop(0, "#040711");
+      skyGrad.addColorStop(1, "#0f1e3a");
+      ctx.fillStyle = skyGrad;
+      ctx.fillRect(0, 0, WIDTH, HEIGHT);
+
+      // Stars
+      game.stars.forEach(st => {
+        ctx.fillStyle = `rgba(248, 250, 252, ${0.25 + Math.sin(performance.now() * 0.003 + st.x) * 0.25})`;
+        ctx.beginPath();
+        ctx.arc(st.x, st.y, st.r, 0, Math.PI * 2);
+        ctx.fill();
+      });
+
+      // Moon
+      ctx.save();
+      ctx.shadowColor = "#38bdf8";
+      ctx.shadowBlur = 28;
+      ctx.fillStyle = "#e0f2fe";
+      ctx.beginPath();
+      ctx.arc(790, 95, 38, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      ctx.fillStyle = "#070e1f";
+      ctx.beginPath();
+      ctx.arc(806, 82, 35, 0, Math.PI * 2);
+      ctx.fill();
+
+      // Far Skyline (Avengers/Oscorp style spires)
+      for (let i = 0; i < 10; i++) {
+        const bx = ((i * 120 - game.distance * 0.07) % (WIDTH + 120) + (WIDTH + 120)) % (WIDTH + 120) - 120;
+        const bh = 160 + ((i * 53) % 150);
+        ctx.fillStyle = "#081020";
+        ctx.fillRect(bx, GROUND_Y - bh, 85, bh);
+        if (i % 3 === 0) {
+          ctx.fillRect(bx + 38, GROUND_Y - bh - 35, 8, 35);
+          ctx.fillStyle = "#ef4444";
+          ctx.fillRect(bx + 40, GROUND_Y - bh - 40, 4, 4);
+        }
+      }
+
+      // Near Skyline
+      for (let i = 0; i < 14; i++) {
+        const bx = ((i * 82 - game.distance * 0.16) % (WIDTH + 82) + (WIDTH + 82)) % (WIDTH + 82) - 82;
+        const bh = 110 + ((i * 37) % 135);
+        ctx.fillStyle = "#0c1629";
+        ctx.fillRect(bx, GROUND_Y - bh, 68, bh);
+
+        for (let row = 0; row < 3; row++) {
+          for (let col = 0; col < 4; col++) {
+            if ((i + row + col) % 3 === 0) {
+              ctx.fillStyle = (i + col) % 5 === 0 ? "rgba(251, 191, 36, 0.35)" : "#1e3a5f";
+              ctx.fillRect(bx + 11 + row * 18, GROUND_Y - bh + 20 + col * 24, 8, 12);
+            }
+          }
+        }
+      }
+
+      // Rooftop Surface
+      ctx.fillStyle = "#111f36";
+      ctx.fillRect(0, GROUND_Y, WIDTH, HEIGHT - GROUND_Y);
+
+      ctx.save();
+      ctx.shadowColor = suit.glow;
+      ctx.shadowBlur = 14;
+      ctx.fillStyle = suit.glow;
+      ctx.fillRect(0, GROUND_Y, WIDTH, 4);
+      ctx.restore();
+
+      for (let i = 0; i < 12; i++) {
+        const mx = ((i * 110 - game.distance * 0.8) % WIDTH + WIDTH) % WIDTH;
+        ctx.strokeStyle = "#1f344c";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(mx, GROUND_Y + 24);
+        ctx.lineTo(mx + 50, GROUND_Y + 24);
+        ctx.stroke();
+      }
+
+      // Obstacles
+      game.obstacles.forEach(o => {
+        if (o.isTower) {
+          // Water Tower
+          ctx.strokeStyle = "#64748b";
+          ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.moveTo(o.x + 8, o.y + o.h);
+          ctx.lineTo(o.x + 14, o.y + 34);
+          ctx.moveTo(o.x + o.w - 8, o.y + o.h);
+          ctx.lineTo(o.x + o.w - 14, o.y + 34);
+          ctx.stroke();
+
+          ctx.fillStyle = "#78350f";
+          ctx.fillRect(o.x + 6, o.y + 8, o.w - 12, 28);
+          ctx.fillStyle = "#92400e";
+          ctx.beginPath();
+          ctx.moveTo(o.x + 4, o.y + 8);
+          ctx.lineTo(o.x + o.w / 2, o.y);
+          ctx.lineTo(o.x + o.w - 4, o.y + 8);
+          ctx.closePath();
+          ctx.fill();
+        } else {
+          // AC Vent
+          ctx.fillStyle = "#31445b";
+          ctx.fillRect(o.x, o.y, o.w, o.h);
+          ctx.fillStyle = "#6e8ba4";
+          ctx.fillRect(o.x, o.y, o.w, 6);
+          ctx.strokeStyle = "#ef4444";
+          ctx.lineWidth = 2;
+          ctx.strokeRect(o.x + 1, o.y + 1, o.w - 2, o.h - 2);
+        }
+      });
+
+      // Green Goblin Pumpkin Bombs
+      game.bombs.forEach(b => {
+        ctx.save();
+        ctx.shadowColor = "#22c55e";
+        ctx.shadowBlur = 18;
+        ctx.fillStyle = "#f97316";
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Glowing Green Eyes & Mouth
+        ctx.fillStyle = "#22c55e";
+        ctx.beginPath();
+        ctx.arc(b.x - 5, b.y - 3, 3, 0, Math.PI * 2);
+        ctx.arc(b.x + 5, b.y - 3, 3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillRect(b.x - 6, b.y + 4, 12, 3);
+        ctx.restore();
+      });
+
+      // Spider Tokens
+      game.spiders.forEach(s => {
+        const cx = s.x + s.w / 2;
+        const cy = s.y + s.h / 2 + Math.sin(s.bob) * 4;
+        ctx.save();
+        ctx.shadowColor = "#fbbf24";
+        ctx.shadowBlur = 16;
+        ctx.fillStyle = "#fbbf24";
+        ctx.beginPath();
+        ctx.arc(cx, cy, 12, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+
+        ctx.fillStyle = "#ffffff";
+        ctx.beginPath();
+        ctx.arc(cx, cy, 4, 0, Math.PI * 2);
+        ctx.fill();
+      });
+
+      // Suit Trail
+      game.trail.forEach((t, idx) => {
+        ctx.fillStyle = idx % 2 === 0 ? suit.primary : suit.glow;
+        ctx.globalAlpha = t.alpha * 0.45;
+        ctx.beginPath();
+        ctx.arc(t.x, t.y, 13 * (idx / game.trail.length), 0, Math.PI * 2);
+        ctx.fill();
+      });
+      ctx.globalAlpha = 1;
+
+      const p = game.player;
+      const pcx = p.x + p.w / 2;
+      const pcy = p.y + p.h / 2;
+
+      // Web-Zip Line
+      if (game.zipping > 0) {
+        ctx.save();
+        ctx.shadowColor = suit.glow;
+        ctx.shadowBlur = 15;
+        ctx.strokeStyle = suit.web;
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(pcx, pcy);
+        ctx.lineTo(pcx + 220, pcy);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Swing Web Line
+      if (game.swinging) {
+        ctx.save();
+        ctx.shadowColor = suit.glow;
+        ctx.shadowBlur = 12;
+        ctx.strokeStyle = suit.web;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.moveTo(game.anchor.x, game.anchor.y);
+        ctx.lineTo(pcx, pcy);
+        ctx.stroke();
+        ctx.restore();
+
+        ctx.strokeStyle = suit.glow;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(game.anchor.x, game.anchor.y, 7, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Spider-Sense Tingling Halo
+      if (game.dangerClose && !game.over) {
+        ctx.save();
+        ctx.strokeStyle = "#fde047";
+        ctx.lineWidth = 2.5;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.arc(pcx, p.y + 12, 24 + Math.sin(performance.now() * 0.04) * 3, Math.PI * 1.1, Math.PI * 1.9);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      // Draw Animated Spider-Man
+      const runCycle = game.onGround ? Math.sin(game.distance * 0.08) * 10 : 0;
+      ctx.lineCap = "round";
+
+      // Iron Spider Mechanical Legs!
+      if (currentSuit === 3) {
+        ctx.strokeStyle = "#eab308";
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.moveTo(pcx - 6, p.y + 28);
+        ctx.lineTo(pcx - 28, p.y + 10);
+        ctx.lineTo(pcx - 36, p.y + 26);
+        ctx.moveTo(pcx + 6, p.y + 28);
+        ctx.lineTo(pcx + 28, p.y + 10);
+        ctx.lineTo(pcx + 36, p.y + 26);
+        ctx.stroke();
+      }
+
+      // Legs
+      ctx.strokeStyle = suit.secondary;
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.moveTo(pcx - 9, p.y + p.h - 6);
+      ctx.lineTo(pcx - 16 - runCycle, p.y + p.h + 4);
+      ctx.moveTo(pcx + 9, p.y + p.h - 6);
+      ctx.lineTo(pcx + 17 + runCycle, p.y + p.h + 4);
+      ctx.stroke();
+
+      // Torso
+      ctx.fillStyle = suit.primary;
+      ctx.beginPath();
+      ctx.moveTo(pcx - 13, p.y + 24);
+      ctx.lineTo(pcx + 13, p.y + 24);
+      ctx.lineTo(pcx + 15, p.y + p.h - 10);
+      ctx.lineTo(pcx - 15, p.y + p.h - 10);
+      ctx.closePath();
+      ctx.fill();
+
+      // Belt & Arms
+      ctx.strokeStyle = suit.secondary;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(pcx - 12, p.y + 39);
+      ctx.lineTo(pcx + 12, p.y + 39);
+      ctx.stroke();
+
+      ctx.strokeStyle = suit.primary;
+      ctx.lineWidth = 7;
+      ctx.beginPath();
+      ctx.moveTo(pcx - 10, p.y + 28);
+      ctx.lineTo(pcx - 23 + runCycle * 0.6, p.y + 45);
+      ctx.moveTo(pcx + 10, p.y + 28);
+      ctx.lineTo(game.swinging || game.zipping > 0 ? pcx + 24 : pcx + 23 - runCycle * 0.6, game.swinging ? p.y + 10 : p.y + 44);
+      ctx.stroke();
+
+      // Mask & Eyes
+      ctx.fillStyle = suit.primary;
+      ctx.beginPath();
+      ctx.arc(pcx, p.y + 13, 15, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.fillStyle = suit.eye;
+      ctx.beginPath();
+      ctx.moveTo(pcx - 11, p.y + 10);
+      ctx.lineTo(pcx - 3, p.y + 8);
+      ctx.lineTo(pcx - 6, p.y + 15);
+      ctx.closePath();
+      ctx.fill();
+
+      ctx.beginPath();
+      ctx.moveTo(pcx + 11, p.y + 10);
+      ctx.lineTo(pcx + 3, p.y + 8);
+      ctx.lineTo(pcx + 6, p.y + 15);
+      ctx.closePath();
+      ctx.fill();
+
+      // Particles
+      game.particles.forEach(pt => {
+        ctx.globalAlpha = Math.max(0, pt.life / pt.maxLife);
+        ctx.fillStyle = pt.color;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, pt.size, 0, Math.PI * 2);
+        ctx.fill();
+      });
+      ctx.globalAlpha = 1;
+
+      // HUD
+      ctx.fillStyle = "#f8fafc";
+      ctx.font = "bold 28px 'Segoe UI', sans-serif";
+      ctx.fillText(`SCORE: ${Math.floor(game.score)}`, 26, 40);
+
+      ctx.fillStyle = "#fbbf24";
+      ctx.font = "bold 17px 'Segoe UI', sans-serif";
+      ctx.fillText(`BEST: ${highScore}   |   SUIT: ${suit.name}`, 26, 66);
+
+      if (game.combo > 1) {
+        ctx.fillStyle = suit.glow;
+        ctx.font = "bold 24px 'Segoe UI', sans-serif";
+        ctx.fillText(`${game.combo}x COMBO!`, 250, 40);
+      }
+
+      // Web-Zip Cooldown Bar
+      const zipReady = game.zipCooldown <= 0;
+      ctx.fillStyle = "#1e293b";
+      ctx.fillRect(WIDTH - 190, 22, 164, 14);
+      ctx.fillStyle = zipReady ? "#38bdf8" : "#64748b";
+      ctx.fillRect(WIDTH - 190, 22, 164 * (1 - game.zipCooldown / 1.6), 14);
+      ctx.fillStyle = "#f8fafc";
+      ctx.font = "bold 12px 'Segoe UI', sans-serif";
+      ctx.fillText(zipReady ? "WEB-ZIP READY [SHIFT]" : "RECHARGING...", WIDTH - 190, 52);
+
+      // Controls Footer
+      ctx.fillStyle = "#94a3b8";
+      ctx.font = "bold 14px 'Segoe UI', sans-serif";
+      ctx.fillText("HOLD SPACE / CLICK: SWING   |   SHIFT / RIGHT-CLICK: WEB-ZIP SMASH   |   DOWN: DIVE", 26, HEIGHT - 16);
+
+      // Game Over Overlay
+      if (game.over) {
+        ctx.fillStyle = "rgba(4, 7, 17, 0.84)";
+        ctx.fillRect(0, 0, WIDTH, HEIGHT);
+
+        ctx.textAlign = "center";
+        ctx.fillStyle = "#ef4444";
+        ctx.font = "bold 46px 'Segoe UI', sans-serif";
+        ctx.fillText("ROOFTOP RUN OVER", WIDTH / 2, HEIGHT / 2 - 32);
+
+        ctx.fillStyle = "#f8fafc";
+        ctx.font = "bold 24px 'Segoe UI', sans-serif";
+        ctx.fillText(`SCORE: ${Math.floor(game.score)}   |   BEST: ${highScore}`, WIDTH / 2, HEIGHT / 2 + 14);
+
+        ctx.fillStyle = "#38bdf8";
+        ctx.font = "bold 20px 'Segoe UI', sans-serif";
+        ctx.fillText("Press SPACE or Tap Screen to Swing Again", WIDTH / 2, HEIGHT / 2 + 60);
+        ctx.textAlign = "left";
+      }
+
+      ctx.restore();
+    }
+
+    function loop(now) {
+      const dt = Math.min((now - lastTime) / 1000, 0.04);
+      lastTime = now;
+      update(dt);
+      draw();
+      requestAnimationFrame(loop);
+    }
+
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
